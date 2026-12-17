@@ -1,66 +1,60 @@
-import socket
-import struct
-import subprocess
-import sys
-
-HOST = "127.0.0.1"
-PORT = 27183
-MAX_PACKET = 16 * 1024 * 1024
-
-def read_exact(sock, size):
-    chunks = bytearray()
-    while len(chunks) < size:
-        part = sock.recv(size - len(chunks))
-        if not part:
-            return None
-        chunks.extend(part)
-    return bytes(chunks)
-
+import os
+import socket, struct, subprocess, sys, time
+from pathlib import Path
+HOST, PORT, MAX_PACKET = "127.0.0.1", 27183, 16 * 1024 * 1024
+def app_dir():
+    return Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+def tool(name):
+    root=app_dir(); names=[name,name+".exe"] if os.name=="nt" and not name.lower().endswith(".exe") else [name]
+    for folder in [root,root/"platform-tools",root/"ffmpeg"/"bin"]:
+        for n in names:
+            p=folder/n
+            if p.is_file(): return str(p)
+    return name
+def setup_adb():
+    try: r=subprocess.run([tool("adb"),"devices"],capture_output=True,text=True,timeout=15)
+    except (OSError,subprocess.TimeoutExpired) as e: print("ADB error:",e); return False
+    print(r.stdout.strip()); devices=[x.split() for x in r.stdout.splitlines()[1:] if x.strip()]
+    if r.returncode or not any(len(x)>1 and x[1]=="device" for x in devices):
+        print("No authorized phone. Enable USB debugging and approve this PC."); return False
+    f=subprocess.run([tool("adb"),"forward",f"tcp:{PORT}",f"tcp:{PORT}"],capture_output=True,text=True)
+    if f.returncode: print(f.stderr); return False
+    return True
+def exact(sock,n):
+    b=bytearray()
+    while len(b)<n:
+        x=sock.recv(n-len(b))
+        if not x: return None
+        b.extend(x)
+    return bytes(b)
 def main():
-    print("USB Video Bridge receiver")
-    print("Waiting for Android stream at 127.0.0.1:27183 ...")
-    print("Make sure: adb forward tcp:27183 tcp:27183")
+    print("USB Video Bridge - Windows video receiver")
+    if not setup_adb(): input("Fix USB/ADB and press Enter."); return 2
+    try: player=subprocess.Popen([tool("ffplay"),"-window_title","USB Video Bridge","-fflags","nobuffer","-flags","low_delay","-f","h264","-i","pipe:0"],stdin=subprocess.PIPE)
+    except OSError as e: print("FFplay launch failed:",e); input("Press Enter."); return 3
     try:
-        player = subprocess.Popen([
-            "ffplay", "-window_title", "USB Video Bridge",
-            "-fflags", "nobuffer", "-flags", "low_delay",
-            "-f", "h264", "-i", "pipe:0"
-        ], stdin=subprocess.PIPE)
-    except FileNotFoundError:
-        print("ERROR: ffplay was not found. Install FFmpeg and add its bin folder to PATH.")
-        sys.exit(1)
-
-    try:
-        with socket.create_connection((HOST, PORT), timeout=30) as sock:
-            sock.settimeout(None)
-            print("Connected. Start screen capture on your phone and approve the prompt.")
-            while True:
-                header = read_exact(sock, 4)
-                if header is None:
-                    break
-                (length,) = struct.unpack(">I", header)
-                if length <= 0 or length > MAX_PACKET:
-                    raise ValueError(f"Invalid H.264 packet length: {length}")
-                payload = read_exact(sock, length)
-                if payload is None:
-                    break
-                player.stdin.write(payload)
-                player.stdin.flush()
-    except ConnectionRefusedError:
-        print("Connection refused. Start screen capture on the phone first, then run this receiver again.")
-    except (BrokenPipeError, OSError) as exc:
-        print(f"Stream ended: {exc}")
-    finally:
-        if player.stdin:
+        print("Waiting for phone. Start screen capture in Android app.")
+        while True:
             try:
-                player.stdin.close()
-            except OSError:
-                pass
-        try:
-            player.terminate()
-            player.wait(timeout=3)
+                with socket.create_connection((HOST,PORT),timeout=5) as s:
+                    s.settimeout(None); print("Phone connected.")
+                    while True:
+                        h=exact(s,4)
+                        if h is None: break
+                        size,=struct.unpack(">I",h)
+                        if not 0<size<=MAX_PACKET: raise ValueError("Invalid H.264 packet size")
+                        data=exact(s,size)
+                        if data is None: break
+                        if player.poll() is not None: return 4
+                        player.stdin.write(data); player.stdin.flush()
+                print("Stream disconnected; reconnecting..."); time.sleep(1)
+            except (ConnectionRefusedError,TimeoutError): time.sleep(1)
+    except KeyboardInterrupt: print("Stopping.")
+    except (OSError,ValueError,BrokenPipeError) as e: print("Receiver stopped:",e); return 5
+    finally:
+        try: player.stdin.close(); player.terminate(); player.wait(timeout=3)
         except Exception:
-            player.kill()
-
-if __name__ == "__main__":
-    main()
+            try: player.kill()
+            except Exception: pass
+    return 0
+if __name__=="__main__": raise SystemExit(main())
