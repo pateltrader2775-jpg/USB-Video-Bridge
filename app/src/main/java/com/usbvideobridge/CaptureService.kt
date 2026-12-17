@@ -8,9 +8,14 @@ import android.content.Context
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -27,8 +32,11 @@ class CaptureService : Service() {
     companion object {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
-        private const val PORT = 27183
+        private const val VIDEO_PORT = 27183
+        private const val GAME_AUDIO_PORT = 27184
+        private const val MIC_PORT = 27185
         private const val CHANNEL = "usb_bridge_capture"
+        private const val SAMPLE_RATE = 48000
     }
 
     private val running = AtomicBoolean(false)
@@ -36,16 +44,17 @@ class CaptureService : Service() {
     private var projectionCallback: MediaProjection.Callback? = null
     private var display: VirtualDisplay? = null
     private var encoder: MediaCodec? = null
-    private var server: ServerSocket? = null
-    private var worker: Thread? = null
+    private var videoServer: ServerSocket? = null
+    private val audioServers = mutableListOf<ServerSocket>()
+    private val audioRecords = mutableListOf<AudioRecord>()
+    private val workers = mutableListOf<Thread>()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()
         val notification = Notification.Builder(this, CHANNEL)
             .setContentTitle("USB Video Bridge")
-            .setContentText("Screen capture service is running")
-            .setSmallIcon(android.R.drawable.presence_video_online)
-            .build()
+            .setContentText("Screen and audio capture service is running")
+            .setSmallIcon(android.R.drawable.presence_video_online).build()
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         else startForeground(1, notification)
 
@@ -57,12 +66,12 @@ class CaptureService : Service() {
         try {
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projection = manager.getMediaProjection(resultCode, data)
-            projectionCallback = object : MediaProjection.Callback() {
-                override fun onStop() { stopSelf() }
-            }
+            projectionCallback = object : MediaProjection.Callback() { override fun onStop() { stopSelf() } }
             projection!!.registerCallback(projectionCallback!!, android.os.Handler(mainLooper))
             startEncoder()
-        } catch (_: Exception) {
+            startAudioCapture()
+        } catch (e: Exception) {
+            android.util.Log.e("USBVideoBridge", "Capture startup failed", e)
             stopSelf()
         }
         return START_NOT_STICKY
@@ -80,47 +89,36 @@ class CaptureService : Service() {
             setInteger(MediaFormat.KEY_FRAME_RATE, 30)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
         }
-        encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-            configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        }
+        encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply { configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE) }
         val surface = encoder!!.createInputSurface()
         encoder!!.start()
         display = projection!!.createVirtualDisplay("USBVideoBridge", width, height, metrics.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null)
         running.set(true)
-        worker = Thread { acceptAndStream() }.apply { name = "USBBridge-Encoder"; start() }
+        workers.add(Thread { acceptVideo() }.apply { name = "USBBridge-Video"; start() })
     }
 
-    private fun acceptAndStream() {
+    private fun acceptVideo() {
         try {
-            server = ServerSocket(PORT)
-            while (running.get()) {
-                val socket = server!!.accept()
-                socket.tcpNoDelay = true
-                streamTo(socket)
-            }
-        } catch (_: Exception) {
-            // Service is stopped or receiver disconnected.
-        }
+            videoServer = ServerSocket(VIDEO_PORT)
+            while (running.get()) streamVideo(videoServer!!.accept())
+        } catch (e: Exception) { if (running.get()) android.util.Log.e("USBVideoBridge", "Video socket stopped", e) }
     }
 
-    private fun streamTo(socket: Socket) {
+    private fun streamVideo(socket: Socket) {
         socket.use { client ->
+            client.tcpNoDelay = true
             val output = BufferedOutputStream(client.getOutputStream(), 256 * 1024)
             val info = MediaCodec.BufferInfo()
-            while (running.get() && client.isConnected && !client.isClosed) {
+            while (running.get() && !client.isClosed) {
                 val index = encoder?.dequeueOutputBuffer(info, 10_000) ?: break
                 if (index >= 0) {
                     val buffer: ByteBuffer? = encoder!!.getOutputBuffer(index)
                     if (buffer != null && info.size > 0) {
-                        buffer.position(info.offset)
-                        buffer.limit(info.offset + info.size)
-                        val bytes = ByteArray(info.size)
-                        buffer.get(bytes)
-                        // Packet format: 4-byte big-endian payload length, then one H.264 access unit.
+                        buffer.position(info.offset); buffer.limit(info.offset + info.size)
+                        val bytes = ByteArray(info.size); buffer.get(bytes)
                         val n = bytes.size
                         output.write(byteArrayOf((n ushr 24).toByte(), (n ushr 16).toByte(), (n ushr 8).toByte(), n.toByte()))
-                        output.write(bytes)
-                        output.flush()
+                        output.write(bytes); output.flush()
                     }
                     encoder!!.releaseOutputBuffer(index, false)
                 }
@@ -128,25 +126,77 @@ class CaptureService : Service() {
         }
     }
 
+    private fun startAudioCapture() {
+        if (Build.VERSION.SDK_INT < 29) return
+        val playbackConfig = AudioPlaybackCaptureConfiguration.Builder(projection!!)
+            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+            .build()
+        val playbackFormat = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(SAMPLE_RATE)
+            .setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
+        val playbackMin = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+        val playback = AudioRecord.Builder().setAudioFormat(playbackFormat)
+            .setBufferSizeInBytes((playbackMin * 2).coerceAtLeast(8192))
+            .setAudioPlaybackCaptureConfig(playbackConfig).build()
+        if (playback.state == AudioRecord.STATE_INITIALIZED) {
+            playback.startRecording()
+            audioRecords.add(playback)
+            startPcmServer(playback, GAME_AUDIO_PORT, "USBBridge-GameAudio")
+        } else playback.release()
+
+        val micFormat = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(SAMPLE_RATE).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build()
+        val micMin = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val mic = AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC)
+            .setAudioFormat(micFormat).setBufferSizeInBytes((micMin * 2).coerceAtLeast(4096)).build()
+        if (mic.state == AudioRecord.STATE_INITIALIZED) {
+            mic.startRecording()
+            audioRecords.add(mic)
+            startPcmServer(mic, MIC_PORT, "USBBridge-Microphone")
+        } else mic.release()
+    }
+
+    private fun startPcmServer(record: AudioRecord, port: Int, threadName: String) {
+        workers.add(Thread({
+            var server: ServerSocket? = null
+            try {
+                server = ServerSocket(port)
+                synchronized(audioServers) { audioServers.add(server) }
+                while (running.get()) {
+                    server.accept().use { client ->
+                        client.tcpNoDelay = true
+                        val out = BufferedOutputStream(client.getOutputStream(), 32768)
+                        val pcm = ByteArray(8192)
+                        while (running.get() && !client.isClosed) {
+                            val count = record.read(pcm, 0, pcm.size)
+                            if (count > 0) { out.write(pcm, 0, count); out.flush() }
+                            else if (count < 0) break
+                        }
+                    }
+                }
+            } catch (e: Exception) { if (running.get()) android.util.Log.w("USBVideoBridge", "$threadName ended", e) }
+            finally { try { server?.close() } catch (_: Exception) {} }
+        }, threadName).apply { start() })
+    }
+
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT >= 26) {
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, "Capture", NotificationManager.IMPORTANCE_LOW))
-        }
+        if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel(CHANNEL, "Capture", NotificationManager.IMPORTANCE_LOW))
     }
 
     override fun onDestroy() {
         running.set(false)
-        try { server?.close() } catch (_: Exception) {}
+        try { videoServer?.close() } catch (_: Exception) {}
+        synchronized(audioServers) { audioServers.forEach { try { it.close() } catch (_: Exception) {} }; audioServers.clear() }
+        audioRecords.forEach { try { it.stop() } catch (_: Exception) {}; try { it.release() } catch (_: Exception) {} }
         try { display?.release() } catch (_: Exception) {}
-        try {
-            projectionCallback?.let { projection?.unregisterCallback(it) }
-            projection?.stop()
-        } catch (_: Exception) {}
+        try { projectionCallback?.let { projection?.unregisterCallback(it) }; projection?.stop() } catch (_: Exception) {}
         try { encoder?.stop(); encoder?.release() } catch (_: Exception) {}
-        worker?.interrupt()
+        workers.forEach { it.interrupt() }
         super.onDestroy()
     }
-
     override fun onBind(intent: Intent?): IBinder? = null
 }
