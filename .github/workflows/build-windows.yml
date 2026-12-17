@@ -23,14 +23,39 @@ jobs:
       - name: Download FFmpeg essentials
         shell: pwsh
         run: |
-          Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ffmpeg.zip
-          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-unpacked
-          $ff = Get-ChildItem ffmpeg-unpacked -Directory | Select-Object -First 1
+          $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force dist/ffmpeg/bin | Out-Null
-          Copy-Item "$($ff.FullName)/bin/ffplay.exe" dist/ffmpeg/bin/
-          Copy-Item "$($ff.FullName)/bin/ffmpeg.exe" dist/ffmpeg/bin/
-          Copy-Item "$($ff.FullName)/bin/ffprobe.exe" dist/ffmpeg/bin/
-          Copy-Item "$($ff.FullName)/bin/*.dll" dist/ffmpeg/bin/
+          $downloaded = $false
+          # Primary source, with retries for transient upstream 5xx responses.
+          for ($i = 1; $i -le 3 -and -not $downloaded; $i++) {
+            try {
+              Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ffmpeg.zip
+              $downloaded = (Test-Path ffmpeg.zip) -and ((Get-Item ffmpeg.zip).Length -gt 1000000)
+            } catch {
+              Write-Host "Gyan download attempt $i failed: $_"
+              Start-Sleep -Seconds (5 * $i)
+            }
+          }
+          if ($downloaded) {
+            Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-unpacked -Force
+            $ff = Get-ChildItem ffmpeg-unpacked -Directory | Select-Object -First 1
+            $bin = Join-Path $ff.FullName 'bin'
+          } else {
+            # Fallback to the latest Windows GPL build hosted on GitHub Releases.
+            $release = Invoke-RestMethod -Headers @{ 'User-Agent' = 'USB-Video-Bridge-CI' } -Uri 'https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest'
+            $asset = $release.assets | Where-Object { $_.name -match 'win64-gpl.*\.zip$' } | Select-Object -First 1
+            if (-not $asset) { throw 'No Windows x64 GPL FFmpeg ZIP asset found in latest BtbN release.' }
+            Invoke-WebRequest -Headers @{ 'User-Agent' = 'USB-Video-Bridge-CI' } -Uri $asset.browser_download_url -OutFile ffmpeg.zip
+            Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-unpacked -Force
+            $ff = Get-ChildItem ffmpeg-unpacked -Directory | Select-Object -First 1
+            $bin = Join-Path $ff.FullName 'bin'
+          }
+          foreach ($exe in @('ffplay.exe','ffmpeg.exe','ffprobe.exe')) {
+            $source = Join-Path $bin $exe
+            if (-not (Test-Path $source)) { throw "Missing required FFmpeg executable: $source" }
+            Copy-Item $source dist/ffmpeg/bin/
+          }
+          Get-ChildItem $bin -Filter '*.dll' | Copy-Item -Destination dist/ffmpeg/bin/
       - name: Build receiver executable
         run: pyinstaller --noconfirm --clean --onefile --name USBVideoBridgeReceiver windows/receiver.py
       - name: Assemble portable package
