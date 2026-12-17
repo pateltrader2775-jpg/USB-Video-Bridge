@@ -1,20 +1,21 @@
 # USB Video Bridge
-
-Android source project with a GitHub Actions debug-APK build.
-
-## Build without Android Studio
-1. Open the **Actions** tab.
-2. Select **Build Android APK**.
-3. Choose **Run workflow** on the `main` branch.
-4. When the run succeeds, open it and download the `USB-Video-Bridge-debug` artifact.
-
-## Prototype scope
-- Android 10+ screen capture using MediaProjection.
-- H.264/AVC encoding using Android MediaCodec.
-- TCP listener on port `27183`; connect through USB with ADB port forwarding.
-- Packet format: 4-byte big-endian payload length followed by one H.264 access unit.
-
-## Not implemented or validated yet
-This is an early **video-only prototype**, not a finished streaming product. Game-audio capture, phone-microphone capture, the Windows receiver/OBS integration, reconnect handling, adaptive bitrate, thermal management, and 4–5 hour soak testing remain to be implemented and tested.
-
-The app requires screen-capture consent each time. A compatible Windows receiver and ADB port forwarding are required to view the stream.
+Android-to-Windows USB screen-video bridge prototype.
+## Android APK
+Open GitHub Actions, run Build Android APK on main, then download the USB-Video-Bridge-debug artifact from the successful run and extract the APK.
+## Portable Windows receiver
+Open GitHub Actions, run Build Windows Receiver on main, then download USB-Video-Bridge-Windows. Extract the ZIP and follow README.txt.
+## Implemented
+- Android MediaProjection screen capture.
+- H.264/AVC encoding with MediaCodec.
+- Length-prefixed H.264 access units over TCP port 27183.
+- Windows portable receiver build workflow.
+- Bundled ADB and FFmpeg/FFplay in the Windows artifact.
+- Receiver checks ADB authorization and configures USB port forwarding.
+## Not yet implemented or validated
+- Android playback/game-audio capture and phone microphone capture.
+- Audio/video multiplexing and synchronization.
+- OBS integration and audio routing.
+- Adaptive bitrate/resolution, thermal controls and unattended recovery.
+- BGMI-specific audio compatibility.
+- 4-5 hour soak testing.
+This is not yet the complete gaming-streaming product. CI success proves packaging only, not end-to-end operation or long-session reliability.
