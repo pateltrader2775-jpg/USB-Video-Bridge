@@ -128,35 +128,40 @@ class CaptureService : Service() {
 
     private fun startAudioCapture() {
         if (Build.VERSION.SDK_INT < 29) return
-        val playbackConfig = AudioPlaybackCaptureConfiguration.Builder(projection!!)
-            .addMatchingUsage(AudioAttributes.USAGE_GAME)
-            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-            .build()
-        val playbackFormat = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setSampleRate(SAMPLE_RATE)
-            .setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
-        val playbackMin = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-        val playback = AudioRecord.Builder().setAudioFormat(playbackFormat)
-            .setBufferSizeInBytes((playbackMin * 2).coerceAtLeast(8192))
-            .setAudioPlaybackCaptureConfig(playbackConfig).build()
-        if (playback.state == AudioRecord.STATE_INITIALIZED) {
-            playback.startRecording()
-            audioRecords.add(playback)
-            startPcmServer(playback, GAME_AUDIO_PORT, "USBBridge-GameAudio")
-        } else playback.release()
+        // Playback capture is best-effort: apps/games can opt out under Android policy.
+        try {
+            val playbackConfig = AudioPlaybackCaptureConfiguration.Builder(projection!!)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+            val playbackFormat = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(SAMPLE_RATE).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
+            val min = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+            val playback = AudioRecord.Builder().setAudioFormat(playbackFormat)
+                .setBufferSizeInBytes((min * 2).coerceAtLeast(8192))
+                .setAudioPlaybackCaptureConfig(playbackConfig).build()
+            if (playback.state == AudioRecord.STATE_INITIALIZED) {
+                playback.startRecording(); audioRecords.add(playback)
+                startPcmServer(playback, GAME_AUDIO_PORT, "USBBridge-GameAudio")
+            } else playback.release()
+        } catch (e: Exception) {
+            android.util.Log.w("USBVideoBridge", "Game playback audio unavailable; video will continue", e)
+        }
 
-        val micFormat = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setSampleRate(SAMPLE_RATE).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build()
-        val micMin = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val mic = AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC)
-            .setAudioFormat(micFormat).setBufferSizeInBytes((micMin * 2).coerceAtLeast(4096)).build()
-        if (mic.state == AudioRecord.STATE_INITIALIZED) {
-            mic.startRecording()
-            audioRecords.add(mic)
-            startPcmServer(mic, MIC_PORT, "USBBridge-Microphone")
-        } else mic.release()
+        try {
+            val micFormat = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(SAMPLE_RATE).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build()
+            val min = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            val mic = AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC)
+                .setAudioFormat(micFormat).setBufferSizeInBytes((min * 2).coerceAtLeast(4096)).build()
+            if (mic.state == AudioRecord.STATE_INITIALIZED) {
+                mic.startRecording(); audioRecords.add(mic)
+                startPcmServer(mic, MIC_PORT, "USBBridge-Microphone")
+            } else mic.release()
+        } catch (e: Exception) {
+            android.util.Log.w("USBVideoBridge", "Microphone capture unavailable; video will continue", e)
+        }
     }
 
     private fun startPcmServer(record: AudioRecord, port: Int, threadName: String) {
