@@ -1,0 +1,85 @@
+name: Build Windows Receiver
+
+on:
+  push:
+    paths:
+      - "windows/**"
+      - ".github/workflows/build-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: python -m pip install --upgrade pip pyinstaller
+
+      - name: Build receiver executable
+        run: pyinstaller --clean --onefile --name USBVideoBridgeReceiver windows/receiver.py
+
+      - name: Download Android platform tools
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile platform-tools.zip
+          Expand-Archive platform-tools.zip -DestinationPath package
+          New-Item -ItemType Directory -Force package\USB-Video-Bridge-Windows | Out-Null
+          Move-Item package\platform-tools package\USB-Video-Bridge-Windows\platform-tools
+
+      - name: Download FFmpeg
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-unpacked
+          $ffplay = Get-ChildItem ffmpeg-unpacked -Recurse -Filter ffplay.exe | Select-Object -First 1
+          if (-not $ffplay) { throw "ffplay.exe was not found in the FFmpeg archive." }
+          $bin = $ffplay.Directory.FullName
+          New-Item -ItemType Directory -Force package\USB-Video-Bridge-Windows\ffmpeg\bin | Out-Null
+          Copy-Item "$bin\*" package\USB-Video-Bridge-Windows\ffmpeg\bin -Recurse -Force
+
+      - name: Assemble portable package
+        shell: pwsh
+        run: |
+          Copy-Item dist\USBVideoBridgeReceiver.exe package\USB-Video-Bridge-Windows\
+          Copy-Item windows\Start-USB-Video-Bridge.bat package\USB-Video-Bridge-Windows\
+          @"
+          USB Video Bridge - Windows portable receiver
+
+          QUICK START
+          1. Extract this entire ZIP folder.
+          2. Connect your Android phone to this PC with a USB data cable.
+          3. Enable USB debugging and approve the PC when Android asks.
+          4. Open USB Video Bridge on the phone.
+          5. Tap START SCREEN CAPTURE and approve screen sharing.
+          6. Double-click Start-USB-Video-Bridge.bat on this PC.
+          7. The receiver window should show the phone screen.
+
+          Keep the phone connected while streaming. To stop, close the video window
+          or press Ctrl+C in the command window.
+
+          This is an early video-only prototype. Game audio, phone microphone,
+          OBS integration, reconnect recovery, and long-session validation are
+          not included yet. The package includes Google's Android platform-tools
+          and FFmpeg binaries. Keep the folder together after extraction.
+          "@ | Set-Content package\USB-Video-Bridge-Windows\README.txt
+
+      - name: Create ZIP
+        shell: pwsh
+        run: Compress-Archive -Path package\USB-Video-Bridge-Windows -DestinationPath USB-Video-Bridge-Windows.zip
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: USB-Video-Bridge-Windows
+          path: USB-Video-Bridge-Windows.zip
+          if-no-files-found: error
