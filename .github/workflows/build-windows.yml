@@ -64,7 +64,6 @@ jobs:
           Copy-Item dist/platform-tools/adb.exe dist/
           Copy-Item dist/platform-tools/AdbWinApi.dll dist/
           Copy-Item dist/platform-tools/AdbWinUsbApi.dll dist/
-          Copy-Item dist/USBVideoBridgeReceiver.exe dist/
           Copy-Item windows/Start-USB-Video-Bridge.bat dist/
           Copy-Item windows/README-WINDOWS.txt dist/README.txt
       - uses: actions/upload-artifact@v4
