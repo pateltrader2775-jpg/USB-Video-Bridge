@@ -33,6 +33,7 @@ class CaptureService : Service() {
 
     private val running = AtomicBoolean(false)
     private var projection: MediaProjection? = null
+    private var projectionCallback: MediaProjection.Callback? = null
     private var display: VirtualDisplay? = null
     private var encoder: MediaCodec? = null
     private var server: ServerSocket? = null
@@ -56,6 +57,10 @@ class CaptureService : Service() {
         try {
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projection = manager.getMediaProjection(resultCode, data)
+            projectionCallback = object : MediaProjection.Callback() {
+                override fun onStop() { stopSelf() }
+            }
+            projection!!.registerCallback(projectionCallback!!, android.os.Handler(mainLooper))
             startEncoder()
         } catch (_: Exception) {
             stopSelf()
@@ -105,8 +110,8 @@ class CaptureService : Service() {
             while (running.get() && client.isConnected && !client.isClosed) {
                 val index = encoder?.dequeueOutputBuffer(info, 10_000) ?: break
                 if (index >= 0) {
-                    val buffer: ByteBuffer = encoder!!.getOutputBuffer(index) ?: run { encoder!!.releaseOutputBuffer(index, false); continue }
-                    if (info.size > 0) {
+                    val buffer: ByteBuffer? = encoder!!.getOutputBuffer(index)
+                    if (buffer != null && info.size > 0) {
                         buffer.position(info.offset)
                         buffer.limit(info.offset + info.size)
                         val bytes = ByteArray(info.size)
@@ -134,7 +139,10 @@ class CaptureService : Service() {
         running.set(false)
         try { server?.close() } catch (_: Exception) {}
         try { display?.release() } catch (_: Exception) {}
-        try { projection?.stop() } catch (_: Exception) {}
+        try {
+            projectionCallback?.let { projection?.unregisterCallback(it) }
+            projection?.stop()
+        } catch (_: Exception) {}
         try { encoder?.stop(); encoder?.release() } catch (_: Exception) {}
         worker?.interrupt()
         super.onDestroy()
