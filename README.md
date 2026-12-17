@@ -11,10 +11,11 @@ Open GitHub Actions, run Build Windows Receiver on main, then download USB-Video
 - Windows portable receiver build workflow.
 - Bundled ADB and FFmpeg/FFplay in the Windows artifact.
 - Receiver checks ADB authorization and configures USB port forwarding.
-## Not yet implemented or validated
-- Android playback/game-audio capture and phone microphone capture.
-- Audio/video multiplexing and synchronization.
-- OBS integration and audio routing.
+## Audio prototype status
+- Android attempts game/media playback capture through AudioPlaybackCapture (Android 10+); individual games may block capture.
+- Android captures microphone PCM separately.
+- Windows receiver plays the two PCM streams through the PC default audio output; OBS can capture that through Desktop Audio.
+- Audio and video use separate TCP connections and are not timestamp-synchronized. Use OBS Desktop Audio monitoring carefully to avoid echo.
 - Adaptive bitrate/resolution, thermal controls and unattended recovery.
 - BGMI-specific audio compatibility.
 - 4-5 hour soak testing.
